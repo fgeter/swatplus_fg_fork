@@ -5,11 +5,17 @@ Markdown, per-subroutine flow charts, or verify an existing Markdown call tree
 against the source.
 
 Usage (run from project root):
-  python analysis/swat_calltree.py --generate doc/generated_call_tree.md
+  python analysis/swat_calltree.py --generate doc/swatplus_call_tree.md
   python analysis/swat_calltree.py --verify   doc/swatplus_call_tree.md
   python analysis/swat_calltree.py --flow     doc/swatplus_sub_flow.md
   python analysis/swat_calltree.py --flow     doc/swatplus_sub_flow.md \\
                                     --update-links doc/swatplus_call_tree.md
+
+`--generate` writes a GitHub-flavored document: process-flow <pre> trees
+(control, I/O, calls), dummy-argument tables, and derived-type record
+layouts in declaration order. Re-run it after src/ changes. Hand-maintained
+extras (cbn_zhang2 algorithm notes, carbon-pool diagram, tillage mixing,
+print.prt tables) are copied forward when present in the existing file.
 
 Options:
   --src DIR            Fortran source directory  (default: ./src)
@@ -566,58 +572,24 @@ def _tree_block(sub, calls, known):
     return lines
 
 
-def generate_markdown(sub_info, start='main', include_leaves=False):
+def generate_markdown(sub_info, start='main', include_leaves=False,
+                      src_dir='./src', old_md=''):
     """
     Generate a complete Markdown call tree document.
 
-    Parameters
-    ----------
-    sub_info       : output of parse_source()
-    start          : root subroutine name
-    include_leaves : if True, also emit sections for leaf subroutines
+    Uses calltree_enrich to emit a process-flow tree (control, I/O, calls)
+    and derived-type record layouts for every reachable subroutine.
+    `include_leaves` is accepted for compatibility; leaves are always
+    included because the process tree is the point of the document.
     """
-    known = set(sub_info)
-    rev   = build_reverse(sub_info, known)
-    order, reachable = bfs(start, sub_info, known)
-
-    out = []
-    out.append('# SWAT+ Call Tree from `main.f90`\n')
-    out.append('Auto-generated from source by `analysis/swat_calltree.py`.')
-    out.append('Branches prefixed with `[if ...]` are conditional.')
-    out.append("Click any linked name to jump to that routine's section.\n")
-    out.append('---\n')
-
-    for sub in order:
-        info  = sub_info[sub]
-        calls = info['calls']
-        known_calls = [(c, cond) for c, cond in calls if c in known]
-
-        if not known_calls and not include_leaves:
-            continue   # skip leaf nodes unless requested
-
-        out.append(f'## {sub}\n')
-
-        if info['description']:
-            out.append(info['description'] + '\n')
-
-        # Called from
-        parents = sorted(rev.get(sub, set()) & reachable)
-        if parents:
-            links = ', '.join(f'[`{p}`](#{_anchor(p)})' for p in parents)
-            out.append(f'**Called from:** {links}\n')
-
-        out.append(f'Source: `{info["file"]}`\n')
-
-        if calls:
-            out.append('<pre>')
-            out.extend(_tree_block(sub, calls, known))
-            out.append('</pre>')
-        else:
-            out.append('*Leaf node — no calls to other subroutines.*')
-
-        out.append('\n---\n')
-
-    return '\n'.join(out)
+    _here = os.path.dirname(os.path.abspath(__file__))
+    if _here not in sys.path:
+        sys.path.insert(0, _here)
+    from calltree_enrich import generate_rich_markdown
+    _ = include_leaves  # always include leaves in the rich document
+    return generate_rich_markdown(
+        sub_info, src_dir=src_dir, start=start, old_md=old_md,
+    )
 
 
 # ===========================================================================
@@ -854,7 +826,7 @@ def _parse_doc_sections(md_file, known):
     doc_children : { sub_name : set(child_names) }  — names seen in <pre> blocks
     """
     HEADING = re.compile(r'^## (.+)$')
-    NAME    = re.compile(r'(?:<a[^>]*>)?([a-z_][a-z0-9_]{2,})(?:</a>)?', re.IGNORECASE)
+    NAME    = re.compile(r'<a href="#[^"]*">([a-z_][a-z0-9_]*)</a>', re.IGNORECASE)
 
     doc_subs     = set()
     doc_children = defaultdict(set)
@@ -1039,8 +1011,10 @@ def main():
 
     if args.generate:
         print(f'Generating call tree {args.generate} ...', file=sys.stderr)
+        old_md = args.generate if os.path.isfile(args.generate) else ''
         md = generate_markdown(sub_info, start=args.start,
-                               include_leaves=args.leaves)
+                               include_leaves=args.leaves,
+                               src_dir=args.src, old_md=old_md)
         with open(args.generate, 'w') as fh:
             fh.write(md)
         print(f'  Written to {args.generate}', file=sys.stderr)
